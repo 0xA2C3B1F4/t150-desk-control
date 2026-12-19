@@ -719,6 +719,8 @@ desk_uart:
                     "disconnect",
                     "release_failure",
                     "healthy_restore",
+                    "restore_mismatch",
+                    "conflict",
                 ):
                     assert brakes == 1, (name, brakes)
                 assert any(
