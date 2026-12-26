@@ -703,6 +703,8 @@ void DeskUART::limit_loop_(uint32_t now) {
       this->last_limit_poll_ = now;
       if (this->limit_numbers_[this->limit_index_])
         this->limit_numbers_[this->limit_index_]->publish_state(NAN);
+    } else if (this->limit_phase_ == LimitPhase::VerifyQueued && !this->available()) {
+      this->query_limit_(this->limit_index_, now, true);
     }
     return;
   }

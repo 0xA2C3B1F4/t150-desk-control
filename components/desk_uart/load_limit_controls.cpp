@@ -66,7 +66,7 @@ bool DeskUART::restore_load_limit(desk_protocol::LoadLimit limit) {
   return this->original_known_[i] && this->set_load_limit(limit, this->original_limits_[i]);
 }
 void DeskUART::limit_frame_(const desk_protocol::Frame& f, uint32_t now) {
-  if (this->limit_phase_ == LimitPhase::Idle ||
+  if (this->limit_phase_ == LimitPhase::VerifyQueued || this->limit_phase_ == LimitPhase::Idle ||
       static_cast<uint32_t>(now - this->limit_started_) >= 700)
     return;
   const auto selected = this->limit_index_ == 0 ? desk_protocol::LoadLimit::Upward
@@ -81,7 +81,9 @@ void DeskUART::limit_frame_(const desk_protocol::Frame& f, uint32_t now) {
       ESP_LOGE(TAG, "Load-limit write rejected by controller; no retry");
       return;
     }
-    this->query_limit_(this->limit_index_, now, true);
+    // A buffered value following the ACK cannot verify an unsent read.
+    this->limit_phase_ = LimitPhase::VerifyQueued;
+    this->limit_started_ = now;
     return;
   }
   desk_protocol::LoadLimitValue value;
