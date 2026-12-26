@@ -306,8 +306,14 @@ static void typed_messages_and_timing() {
   f.bytes[30] = 0xFF;
   f.bytes[31] = 0xFE;
   CHECK(!m.observe(f, 0x30));
+  CHECK(m.fresh(0x20 + 2999));
   CHECK(!m.fresh(0x20 + 3000));
-  CHECK(m.observe(f, 0x20 + 3000));
+  CHECK(!m.fresh(0xFFFFFFFFu));
+  CHECK(!m.fresh(0x20));
+  CHECK(!m.observe(Frame{}, 0x21));
+  CHECK(!m.fresh(0x21));
+  CHECK(m.observe(f, 0x22));
+  CHECK(m.fresh(0x22));
   f.size = 31;
   CHECK(!decode_height(f, h));
   f.size = 33;

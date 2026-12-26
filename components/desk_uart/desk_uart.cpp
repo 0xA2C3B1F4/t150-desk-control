@@ -460,9 +460,14 @@ void DeskUART::loop() {
   this->controls_loop_(now);
   this->identity_loop_(now);
   this->uart_observation_log_();
-  const bool fresh = this->monitor_.fresh(now);
-  if (!fresh)
+  const bool fresh = this->monitor_.fresh(millis());
+  if (!fresh) {
+    // Later callbacks can cross the deadline after the last transaction check.
+    // Freeze the session before clearing height_seen_ or publishing a disconnect.
+    if (this->height_seen_)
+      this->invalidate_journal_session_();
     this->invalidate_load_raw_();
+  }
   if (fresh != this->connected_) {
     this->connected_ = fresh;
     if (this->connected_sensor_)
