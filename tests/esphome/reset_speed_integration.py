@@ -165,6 +165,15 @@ def main():
             ESP_LOGI("rs_test", "quiet_wait_blocked=%d", !id(desk)->begin_firmware_export(true));
           }}
       - delay: 3500ms
+      # A two-second outage can leave less than 1.5 seconds of stable samples
+      # at this point. Wait for recovery before the single explicit resume.
+      - wait_until:
+          condition:
+            lambda: |-
+              const std::string test = getenv("DESK_RS01_CASE");
+              return (test != "resume" && test != "lost_cancel_ack") ||
+                     ResetSpeedAccess::resume_ready(id(desk));
+          timeout: 2s
       - lambda: |-
           const std::string test = getenv("DESK_RS01_CASE");
           ESP_LOGI("rs_test", "status=%s", id(status)->state.c_str());
@@ -907,6 +916,7 @@ desk_uart:
                     assert "resume=1" in text and "paused_maintenance=1" in text, text[
                         -5000:
                     ]
+                    assert text.index("Stop completed;") < text.index("resume=1")
                     if case == "resume":
                         for gate in (
                             "preset",
