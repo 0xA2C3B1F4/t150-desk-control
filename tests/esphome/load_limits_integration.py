@@ -113,10 +113,13 @@ desk_uart:
         processed = sequence = 0
         next_height = 0.3
 
-        def reply(body):
+        def reply(*bodies):
             nonlocal sequence
-            os.write(master, encode(bytes(body) + sequence.to_bytes(2, "big")))
-            sequence += 1
+            batch = bytearray()
+            for body in bodies:
+                batch.extend(encode(bytes(body) + sequence.to_bytes(2, "big")))
+                sequence += 1
+            os.write(master, batch)
 
         with (work / "runtime.log").open("w") as log:
             proc = subprocess.Popen(
@@ -153,7 +156,10 @@ desk_uart:
                             assert len(f) == 4 and f[1] in values
                             v = int.from_bytes(f[2:4], "big")
                             values[f[1]] = 2800 if f[1] == 14 else v
-                            if v != 2600:
+                            if v == 2700:
+                                # The buffered value echoes the request. The actual limit is 2800.
+                                reply([0x1A, f[1], 0], [0x16, f[1], f[2], f[3]])
+                            elif v != 2600:
                                 reply([0x1A, f[1], 0])
                         elif f[:2] in (bytes([0x17, 6]), bytes([0x17, 7])):
                             if not (f[1] == 7 and f[2] == 0):
