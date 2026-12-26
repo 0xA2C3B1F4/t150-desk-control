@@ -316,6 +316,9 @@ The controller applies its direction-dependent recall correction internally.
 
 The caller drains `take_frame()`, feeds replies through `accept()`, and supplies
 its monotonic clock, fresh/deduplicated telemetry and raw-Q stability to `tick()`.
+Both preset state machines ignore replies until the transport takes the
+corresponding request. Send each frame immediately after taking it. The wire
+protocol cannot distinguish a delayed or still-buffered matching reply after that point.
 `Backup` requires durable storage before `commit(true)`. `Recall` requires a
 separate bounded preset pulse and `recalled()`. `take_brake()` requests the
 transport's priority stop path. `ClearJournal` hands completion to the caller's

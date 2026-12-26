@@ -63,6 +63,10 @@ class PresetSettings {
       finish_("Preset setting timeout; value unknown, no write retry");
   }
   void accept(const Frame& f, uint32_t now) {
+    // A reply already buffered with the previous response cannot verify
+    // the next request while it is still waiting for the transport.
+    if (queued_)
+      return;
     if (!busy() || phase_ == Phase::Done || static_cast<uint32_t>(now - started_) >= 700)
       return;
     uint16_t v;
