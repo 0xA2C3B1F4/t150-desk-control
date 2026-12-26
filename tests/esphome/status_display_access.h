@@ -155,6 +155,8 @@ class StatusDisplayAccess : public esphome::desk_uart::DeskUART {
     require(changes == initial_changes, "background reads cause no availability events");
     d.limit_phase_ = LimitPhase::WriteAck;
     all(false);
+    d.limit_phase_ = LimitPhase::VerifyQueued;
+    all(false);
     d.limit_phase_ = LimitPhase::Verify;
     all(false);
     d.limit_phase_ = LimitPhase::Idle;
@@ -426,6 +428,14 @@ class StatusDisplayAccess : public esphome::desk_uart::DeskUART {
       require(!d.preset_access_allowed_(now), "load read still serializes commands");
       d.limit_phase_ = LimitPhase::WriteAck;
       d.expect(now, "Load setting read or write in progress");
+      d.limit_phase_ = LimitPhase::VerifyQueued;
+      d.expect(now, "Load setting read or write in progress");
+      require(!d.preset_access_allowed_(now), "queued verification blocks preset commands");
+      d.limit_started_ = now - 700;
+      d.limit_loop_(now);
+      require(d.limit_phase_ == LimitPhase::Idle && d.last_limit_poll_ == now,
+              "queued verification times out without a retry");
+      d.expect(now, "Ready");
       d.limit_phase_ = LimitPhase::Verify;
       d.expect(now, "Load setting read or write in progress");
     }
