@@ -332,6 +332,15 @@ backup without writing to the controller. Lost telemetry, unstable height or
 interruption retain the backup. Cancellation drops any unsent target frame.
 There are no automatic write or movement retries.
 
+After the release ACK, call `observe_released_height(now)` for each accepted
+height frame. Continue forwarding directional changes to `observe_height(q)`
+even before release. Early restoration can begin on a directional change.
+Ending motion monitoring requires at least three seconds since recall and
+1.5 seconds of unchanged raw Q after release. Gaps over 750 ms restart that
+interval. The latest sample must also be at most 750 ms old. Call `tick()`
+before clearing the journal so a height change during restoration keeps
+monitoring active. Parameter replies alone cannot establish that motion ended.
+
 The normal path of a target move and of a keep-awake cycle:
 
 ```mermaid
@@ -349,14 +358,14 @@ stateDiagram-v2
     CheckRaw --> Recall: position unchanged
     Recall --> Moving: recalled()
     Moving --> RestoreRead: target move, fresh, released, directional height change
-    Moving --> RestoreRead: no early restore, fresh, released, 3 s elapsed, 1.5 s stable
+    Moving --> RestoreRead: no early restore, 3 s since recall, 1.5 s stable after release, gaps ≤750 ms
     RestoreRead --> RestoreWrite: preset 3 = temporary
     RestoreRead --> ClearJournal: preset 3 = original
     RestoreWrite --> RestoreVerify: 1A result 0
     RestoreVerify --> ClearJournal: readback = original
-    ClearJournal --> Monitoring: journal_cleared(true), early restore while watching move
+    ClearJournal --> Monitoring: journal_cleared(true), move still under observation
     ClearJournal --> Idle: journal_cleared(true), other completion
-    Monitoring --> Idle: fresh, released, 3 s since recall, 1.5 s stable
+    Monitoring --> Idle: 3 s since recall, 1.5 s stable after release, gaps ≤750 ms
     Preparing --> Idle: yield_keep_awake(), before commit
     Preparing --> Settle: yield_keep_awake(), after commit and before recall
     Settle --> RestoreRead: fresh, released, 2 s elapsed, 1.5 s stable
@@ -398,15 +407,13 @@ stateDiagram-v2
     AcceptVerify --> Fault: value changed
 ```
 
-After early restoration, `Monitoring` is busy but no longer dirty: the original
-preset has been read back and the RAM transaction has completed. The adapter
-retains its persistent backup. A Stop still goes through
-the transport's braking/settling interlock. Lost telemetry or the 60 s movement
-timeout requests a brake and ends monitoring with an error. Failure while early
-restoration is in progress, including storage-handshake failure, also requests a
-brake; the backup remains available for recovery. Keep-awake never
-uses the early-restoration path. Stability is a heuristic, not proof of reaching
-the requested height.
+In `Monitoring` the transaction is busy with a verified original preset and
+a retained backup. A Stop still goes through the transport's braking and
+settling interlock. Lost telemetry or the 60 s movement timeout requests a
+brake and ends monitoring with an error. A restoration failure while the move
+is still being watched also requests one brake and preserves the backup.
+Keep-awake waits for stable height before starting restoration. Stable height
+alone cannot confirm that the desk reached its target.
 
 `Preparing` groups the phases before the button is sent, from
 `ScaleA`/`CurrentRaw` through `Backup`, `Write`, `Verify`, `CheckRaw` and `Recall`. Each phase that waits for a reply has a 700 ms timeout. Recovery
