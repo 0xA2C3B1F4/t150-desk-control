@@ -64,7 +64,7 @@ class TemporaryPreset {
     failed_ = false;
     changed_ = false;
     error_ = "";
-    early_restore_ = watching_move_ = motion_seen_ = false;
+    watching_move_ = motion_seen_ = false;
     read_(0x0B, Phase::ScaleA, now);
     return true;
   }
@@ -76,7 +76,7 @@ class TemporaryPreset {
     failed_ = false;
     changed_ = false;
     error_ = "";
-    early_restore_ = watching_move_ = motion_seen_ = false;
+    watching_move_ = motion_seen_ = false;
     read_(0x17, Phase::CurrentRaw, now);
     return true;
   }
@@ -94,8 +94,9 @@ class TemporaryPreset {
   bool yield_keep_awake(uint32_t now) {
     if (!keep_awake_ || !busy() || failed_)
       return false;
-    if (phase_ == Phase::Moving || phase_ == Phase::RestoreRead || phase_ == Phase::RestoreWrite ||
-        phase_ == Phase::RestoreVerify || phase_ == Phase::ClearJournal || phase_ == Phase::Settle)
+    if (phase_ == Phase::Moving || phase_ == Phase::Monitoring || phase_ == Phase::RestoreRead ||
+        phase_ == Phase::RestoreWrite || phase_ == Phase::RestoreVerify ||
+        phase_ == Phase::ClearJournal || phase_ == Phase::Settle)
       return true;
     queued_ = false;
     phase_ = dirty_ ? Phase::Settle : Phase::Idle;
@@ -143,11 +144,9 @@ class TemporaryPreset {
       return;
     if (stored) {
       dirty_ = false;
-      phase_ = early_restore_ && watching_move_ ? Phase::Monitoring : Phase::Idle;
-      if (phase_ == Phase::Idle)
-        watching_move_ = false;
+      phase_ = watching_move_ ? Phase::Monitoring : Phase::Idle;
     } else {
-      if (early_restore_ && watching_move_)
+      if (watching_move_)
         brake_ = true;
       watching_move_ = false;
       failed_ = true;
@@ -161,7 +160,7 @@ class TemporaryPreset {
     target_ = temporary;
     dirty_ = true;
     queued_ = false;
-    early_restore_ = watching_move_ = motion_seen_ = false;
+    watching_move_ = motion_seen_ = false;
     failed_ = true;
     error_ = reason;
     phase_ = Phase::Fault;
@@ -229,6 +228,17 @@ class TemporaryPreset {
     move_started_ = now;
     baseline_q_ = baseline_q;
     watching_move_ = true;
+    released_sample_seen_ = false;
+  }
+  // Count only accepted height frames received after the release ACK. A
+  // pause in telemetry cannot establish that the desk stayed at the same Q.
+  void observe_released_height(uint32_t now) {
+    if (!watching_move_)
+      return;
+    if (!released_sample_seen_ || static_cast<uint32_t>(now - last_released_sample_) > 750)
+      first_released_sample_ = now;
+    last_released_sample_ = now;
+    released_sample_seen_ = true;
   }
   // Caller forwards only accepted, fresh, deduplicated height samples. A
   // command ACK is not movement. Restore on the first directional Q change.
@@ -422,10 +432,6 @@ class TemporaryPreset {
       fail_("Telemetry lost before recall", now);
       return;
     }
-    if (waiting_() && elapsed_(now) >= 700) {
-      fail_("Preset transaction timeout", now);
-      return;
-    }
     if ((phase_ == Phase::Recall || watching_move_) && !fresh) {
       brake_ = true;
       fail_("Height telemetry lost during target move", now);
@@ -436,15 +442,22 @@ class TemporaryPreset {
       fail_("Target move timed out", now);
       return;
     }
-    if (phase_ == Phase::Moving && fresh && released && motion_seen_ && !keep_awake_) {
-      early_restore_ = true;
-      read_(0x1F, Phase::RestoreRead, now);
-    } else if (phase_ == Phase::Monitoring && fresh && released &&
-               static_cast<uint32_t>(now - move_started_) >= 3000 && stable_ms >= 1500) {
+    if (waiting_() && elapsed_(now) >= 700) {
+      fail_("Preset transaction timeout", now);
+      return;
+    }
+    // A height change or a gap during restoration invalidates the earlier
+    // settlement. Keep watching even after the slot has been verified.
+    const bool settled = watching_move_ && fresh && released &&
+                         static_cast<uint32_t>(now - move_started_) >= 3000 &&
+                         settled_(now, stable_ms);
+    if ((phase_ == Phase::ClearJournal || phase_ == Phase::Monitoring) && settled) {
       watching_move_ = false;
-      phase_ = Phase::Idle;
-    } else if (phase_ == Phase::Moving && fresh && released && elapsed_(now) >= 3000 &&
-               stable_ms >= 1500) {
+      if (phase_ == Phase::Monitoring)
+        phase_ = Phase::Idle;
+    } else if (phase_ == Phase::Moving && fresh && released && motion_seen_ && !keep_awake_) {
+      read_(0x1F, Phase::RestoreRead, now);
+    } else if (phase_ == Phase::Moving && settled) {
       read_(0x1F, Phase::RestoreRead, now);
     } else if (phase_ == Phase::Settle && fresh && released && elapsed_(now) >= 2000 &&
                stable_ms >= 1500) {
@@ -454,6 +467,11 @@ class TemporaryPreset {
 
  private:
   HeightProfile profile_;
+  bool settled_(uint32_t now, uint32_t stable_ms) const {
+    return stable_ms >= 1500 && released_sample_seen_ &&
+           static_cast<uint32_t>(last_released_sample_ - first_released_sample_) >= 1500 &&
+           static_cast<uint32_t>(now - last_released_sample_) <= 750;
+  }
   uint32_t elapsed_(uint32_t now) const { return static_cast<uint32_t>(now - started_); }
   bool waiting_() const {
     return phase_ == Phase::CurrentRaw || phase_ == Phase::CheckRaw || phase_ == Phase::ScaleA ||
@@ -474,7 +492,7 @@ class TemporaryPreset {
     started_ = now;
   }
   void fail_(const char* message, uint32_t now) {
-    if (early_restore_ && watching_move_)
+    if (watching_move_)
       brake_ = true;
     watching_move_ = false;
     failed_ = true;
@@ -488,8 +506,10 @@ class TemporaryPreset {
   Phase phase_{Phase::Idle};
   Frame output_{};
   uint16_t original_{0}, target_{0}, accepted_raw_{0}, accepted_sequence_{0}, baseline_q_{0xFFFF};
+  uint32_t first_released_sample_{0}, last_released_sample_{0};
+  bool released_sample_seen_{false};
   uint32_t started_{0}, move_started_{0};
-  bool early_restore_{false}, watching_move_{false}, motion_seen_{false};
+  bool watching_move_{false}, motion_seen_{false};
   bool keep_awake_{false}, changed_{false};
   bool queued_{false}, dirty_{false}, failed_{false}, brake_{false};
   const char* error_{""};
