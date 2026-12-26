@@ -226,7 +226,8 @@ unrelated or late frames are received.
 
 `HeightMonitor` marks samples stale after 3000 ms. While fresh it rejects duplicate
 and backwards sequence numbers so replays do not keep the link fresh. After
-staleness it accepts a new epoch, allowing controller restarts.
+expiry the sample stays stale across clock wrap until a new frame is accepted.
+That frame can start a new sequence epoch after a controller restart.
 
 ## Height profiles
 
