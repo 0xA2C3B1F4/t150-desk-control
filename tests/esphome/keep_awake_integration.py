@@ -253,6 +253,7 @@ desk_uart:
         )
         next_height = 0
         drop_height = False
+        resume_height = None
         late_start = None  # First temporary write of a late-sample scenario.
         late_for = (
             1.3 if name == "late_before_press" else 4.5
@@ -316,6 +317,8 @@ desk_uart:
                     for due, body in [x for x in delayed if x[0] <= t]:
                         delayed.remove((due, body))
                         send(body)
+                    if resume_height is not None and t >= resume_height:
+                        drop_height = False
                     if t >= next_height:
                         if not drop_height:
                             b = bytearray(30)
@@ -380,8 +383,13 @@ desk_uart:
                             assert f[1] == 0x1F
                             preset = int.from_bytes(f[2:4], "big")
                             write_count += 1
-                            if name == "handoff_stale" and preset == raw:
+                            if (
+                                name in ("handoff_stale", "handoff_gap")
+                                and preset == raw
+                            ):
                                 drop_height = True
+                                if name == "handoff_gap":
+                                    resume_height = t + 2.2
                             if name == "handoff_height" and preset == raw:
                                 q += 1
                             if (
@@ -502,6 +510,7 @@ desk_uart:
                 cancelled = name in (
                     "handoff_stop",
                     "handoff_stale",
+                    "handoff_gap",
                     "handoff_timeout",
                     "handoff_conflict",
                     "handoff_height",
@@ -538,6 +547,7 @@ desk_uart:
                     1 if name in ("handoff_stop", "handoff_release_failure") else 0
                 ), (name, brakes)
                 unrestored = name in (
+                    "handoff_stale",
                     "handoff_timeout",
                     "handoff_conflict",
                     "handoff_release_failure",
@@ -550,6 +560,14 @@ desk_uart:
                     else [raw, original]
                 )
                 assert writes == expected_writes, (name, writes)
+                if name == "handoff_stale":
+                    assert preset == raw and pending[-1] == "1"
+                    assert "Controller connection lost; preset backup retained" in text
+                if name == "handoff_gap":
+                    restored_at = next(
+                        e["seconds"] for e in events if e["body_hex"] == "19 1f 01 c8"
+                    )
+                    assert restored_at >= resume_height + 1.49 and preset == original
                 if name == "handoff_height":
                     # The request is injected after controls_loop_. A queued height
                     # frame can cancel it before the next status publication.
@@ -783,6 +801,7 @@ desk_uart:
         "handoff_latest",
         "handoff_stop",
         "handoff_stale",
+        "handoff_gap",
         "handoff_timeout",
         "handoff_conflict",
         "handoff_height",
