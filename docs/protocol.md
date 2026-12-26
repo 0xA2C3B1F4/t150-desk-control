@@ -170,8 +170,10 @@ normal movement state. It adjusts the target in the current direction rather
 than cutting PWM. Repeated transmission can recalculate that target. Braking
 also depends on the controller mode and pending button events. The portable builder has no latch or motion policy;
 those belong to the caller. ESPHome adds a temporary stop interlock. It clears
-after ACK, fresh settled height and preset cleanup; communication or restoration
-faults remain blocked.
+only after the ACK, preset cleanup and at least two seconds since braking.
+The adapter starts a new height history at the brake. It requires unchanged
+raw Q for 1.5 seconds, gaps of at most 750 ms and a latest sample no older
+than 750 ms. Communication and restoration faults keep controls blocked.
 
 Stop requests controlled deceleration, not an emergency stop. The desk can
 continue travelling while slowing down. No fixed stopping distance is assumed.
@@ -335,6 +337,13 @@ with different receive sequences; matching values allow the caller to clear the
 backup without writing to the controller. Lost telemetry, unstable height or
 interruption retain the backup. Cancellation drops any unsent target frame.
 There are no automatic write or movement retries.
+
+A preset-based target requires the same continuous height history. After a
+manual preset recall, wait at least three seconds before requesting a target.
+If height changes or a sample is late during preparation, the adapter cancels
+the recall and restores any borrowed preset. It checks every accepted sample,
+including changes that revert within one UART batch. A change during an
+active keep-awake recall triggers a brake request.
 
 After the release ACK, call `observe_released_height(now)` for each accepted
 height frame. Continue forwarding directional changes to `observe_height(q)`

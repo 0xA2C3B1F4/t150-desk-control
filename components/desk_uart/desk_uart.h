@@ -173,6 +173,8 @@ class DeskUART : public Component, public uart::UARTDevice {
   number::Number* preset_numbers_[3]{nullptr, nullptr, nullptr};
   bool preset_known_[3]{false, false, false};
   uint8_t next_preset_{0};
+  desk_protocol::PresetStability preset_stability_{};
+  bool recent_preset_recall_{false};
   uint32_t last_preset_poll_{0}, last_preset_recall_{0};
   void controls_loop_(uint32_t now);
   const char* control_reason_(uint32_t now, bool presentation = false) const;

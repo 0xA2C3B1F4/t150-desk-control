@@ -189,6 +189,9 @@ class Probe : public esphome::desk_uart::DeskUART {
     this->last_height_change_ = now - 2000;
     this->last_preset_recall_ = now - 4000;
     this->last_q_ = 75;
+    this->preset_stability_.reset();
+    for (uint32_t age : {1500U, 750U, 0U})
+      this->preset_stability_.observe(75, now - age);
   }
   void blocked_controls() {
     fresh();

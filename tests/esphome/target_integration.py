@@ -19,9 +19,8 @@ from desk_test_support import (
 )
 
 
-def check_height_gap(work, env, *, parameter_replies):
-    """Stop height frames before release and check for exactly one brake."""
-    name = "height-gap" if parameter_replies else "disconnect"
+def check_interruption(work, env, name):
+    """Interrupt preparation or stop height frames just before release."""
     master, slave = open_pty()
     values = {11: 24, 12: 39, 31: 456}
     outgoing = bytearray()
@@ -46,7 +45,10 @@ def check_height_gap(work, env, *, parameter_replies):
                 [str(work / "build/.pioenvs/desk-target-test/program")],
                 cwd=work,
                 env=dict(
-                    env, DESK_TEST_PREFS_HOME=prefs, DESK_TEST_SERIAL=os.ttyname(slave)
+                    env,
+                    DESK_TEST_PREFS_HOME=prefs,
+                    DESK_TEST_SERIAL=os.ttyname(slave),
+                    TARGET_CASE=name,
                 ),
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -64,14 +66,20 @@ def check_height_gap(work, env, *, parameter_replies):
                     outgoing.extend(os.read(master, 4096))
                     for frame in list(frames(outgoing))[len(sent) :]:
                         sent.append(frame)
-                        if released and not parameter_replies:
+                        if released and name == "disconnect":
                             continue
                         kind, selector = frame[:2]
                         if kind == 0x15:
                             value = values[selector]
+                            if name == "before-write" and selector == 11:
+                                height[20] += 1
+                                reply(height)
                             reply([0x16, selector, value >> 8, value & 255])
                         elif kind == 0x19:
                             values[selector] = int.from_bytes(frame[2:4], "big")
+                            if name == "after-write" and values[31] == 122:
+                                height[20] += 1
+                                reply(height)
                             reply([0x1A, selector, 0])
                         elif kind == 0x17:
                             if selector == 8 and frame[2] == 0:
@@ -87,6 +95,18 @@ def check_height_gap(work, env, *, parameter_replies):
     finally:
         os.close(master)
         os.close(slave)
+    if name == "manual-recall":
+        assert bytes([0x17, 6, 1]) in sent, sent
+        assert bytes([0x17, 6, 0]) in sent, sent
+        assert not any(f[0] == 0x19 or f[:2] == bytes([0x17, 8]) for f in sent), sent
+        return
+    if name in ("before-write", "after-write"):
+        writes = [int.from_bytes(f[2:4], "big") for f in sent if f[0] == 0x19]
+        assert bytes([0x15, 11, 0, 0]) in sent, (name, sent)
+        assert not any(f[0] == 0x17 for f in sent), (name, sent)
+        assert writes == ([] if name == "before-write" else [122, 456]), (name, sent)
+        assert values[31] == 456
+        return
     assert released and values[31] == 122, (name, sent)
     assert sent.count(bytes([0x17, 1, 0, 0])) == 1, (name, sent)
 
@@ -104,12 +124,17 @@ def main():
   on_boot:
     priority: -100
     then:
-      - delay: 2500ms
+      - delay: 2100ms
+      - lambda: |-
+          const char *scenario = getenv("TARGET_CASE");
+          if (scenario && std::string(scenario) == "manual-recall") id(desk)->recall_preset(1);
+      - delay: 400ms
       - lambda: ESP_LOGI("test", "down_at_min=%d", id(desk)->step_height(false));
       - number.set:
           id: target_height
           value: 80
       - lambda: |-
+          if (getenv("TARGET_CASE")) return;
           ESP_LOGI("test", "busy_preset=%d", id(desk)->recall_preset(3));
           ESP_LOGI("test", "busy_target=%d", id(desk)->move_to_height(90));
       - delay: 5s
@@ -172,8 +197,14 @@ desk_uart:
         with (work / "build.log").open("w") as log:
             build_host(cfg, work, env, log, uart_expr='getenv("DESK_TEST_SERIAL")')
         env["DESK_TEST_SERIAL"] = os.ttyname(slave)
-        check_height_gap(work, env, parameter_replies=False)
-        check_height_gap(work, env, parameter_replies=True)
+        for name in (
+            "disconnect",
+            "height-gap",
+            "before-write",
+            "after-write",
+            "manual-recall",
+        ):
+            check_interruption(work, env, name)
         outgoing, events = bytearray(), []
         values = {11: 24, 12: 39, 31: 456}
         processed = sequence = recalls = 0

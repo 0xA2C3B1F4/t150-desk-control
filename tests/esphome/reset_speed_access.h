@@ -10,6 +10,12 @@ class ResetSpeedAccess : public esphome::desk_uart::DeskUART {
     auto member = &ResetSpeedAccess::reset_speed_;
     return (desk->*member).known();
   }
+  static bool resume_ready(esphome::desk_uart::DeskUART* desk) {
+    auto member = &ResetSpeedAccess::reset_speed_;
+    const auto& reset = desk->*member;
+    return !desk->is_stop_latched() && !reset.busy() && reset.fresh(esphome::millis()) &&
+           reset.reply().state == 3;
+  }
   static uint16_t dt02_guards(esphome::desk_uart::DeskUART* desk) {
     auto member = &ResetSpeedAccess::direct_;
     return (desk->*member).reply().guards;
