@@ -261,12 +261,15 @@ desk_uart:
         injected = False
         proc = None
 
-        def send(body):
+        def send(*bodies):
             nonlocal sequence
-            os.write(
-                master, encode(bytes(body) + (sequence % 65536).to_bytes(2, "big"))
-            )
-            sequence += 1
+            batch = bytearray()
+            for body in bodies:
+                batch.extend(
+                    encode(bytes(body) + (sequence % 65536).to_bytes(2, "big"))
+                )
+                sequence += 1
+            os.write(master, batch)
 
         def reply(body):
             # While a late-sample window is open, replies are slow too: the
@@ -418,6 +421,13 @@ desk_uart:
                                     drop_height = True
                                 if name == "movement":
                                     q += 1
+                                if name == "transient_movement":
+                                    changed = bytearray(30)
+                                    changed[0] = 5
+                                    changed[19:21] = (q + 1).to_bytes(2, "big")
+                                    original_height = changed.copy()
+                                    original_height[19:21] = q.to_bytes(2, "big")
+                                    send(changed, original_height)
                             if not (
                                 name in ("release_failure", "handoff_release_failure")
                                 and not f[2]
@@ -716,6 +726,7 @@ desk_uart:
                 assert presses == (0 if name in ("mismatch", "raw_timeout") else 1)
                 if name in (
                     "movement",
+                    "transient_movement",
                     "disconnect",
                     "release_failure",
                     "healthy_restore",
@@ -793,6 +804,7 @@ desk_uart:
         "release_failure",
         "disconnect",
         "movement",
+        "transient_movement",
         "healthy_restore",
         "stop",
         "moving_before",

@@ -267,6 +267,9 @@ void DeskUART::loop() {
     return;
   }
   const uint32_t loop_start = millis();
+  if (this->recent_preset_recall_ &&
+      static_cast<uint32_t>(loop_start - this->last_preset_recall_) >= 3000)
+    this->recent_preset_recall_ = false;
   if (this->height_seen_ && !this->monitor_.fresh(loop_start))
     this->invalidate_journal_session_();
   desk_protocol::Frame frame;
@@ -356,6 +359,9 @@ void DeskUART::loop() {
     }
     const uint16_t previous_sequence = this->monitor_.height().sequence;
     if (this->monitor_.observe(frame, now)) {
+      this->preset_stability_.observe(this->monitor_.height().q, now);
+      if (!this->preset_stability_.settled(now))
+        this->target_move_.height_interrupted(now);
       this->display_observe_height_(this->monitor_.height().sequence);
       if (this->height_seen_ &&
           static_cast<uint16_t>(this->monitor_.height().sequence - previous_sequence) >= 0x8000) {
@@ -546,6 +552,7 @@ bool DeskUART::recall_preset(uint8_t slot) {
   if (!this->pulse_.begin(static_cast<desk_protocol::Button>(slot + 5), now, press))
     return this->result_(false, "Preset button pulse already active");
   this->last_preset_recall_ = now;
+  this->recent_preset_recall_ = true;
   if (this->direct_mode_) {
     // Native preset preempts ownership without a second brake. Keep a canceled
     // read-only probe pending for the normal idle arbiter.
@@ -646,6 +653,7 @@ bool DeskUART::stop() {
   if (this->timer_.take_frame(timer_release))
     this->send_(timer_release);
   this->stop_latched_ = true;
+  this->preset_stability_.reset();
   this->stop_acknowledged_ = false;
   this->last_stop_ = now;
   this->reset_stop_pending_ = reset_cancel_requested;
@@ -679,9 +687,10 @@ bool DeskUART::clear_stop_latch() {
   if (this->firmware_export_active_)
     return this->result_(false, "Firmware read active; desk controls paused");
   const uint32_t now = millis();
-  if (!this->stop_latched_ || !this->stop_acknowledged_ || this->reset_stop_pending_ ||
-      this->stop_ack_.pending() || this->timer_.busy() || this->pulse_.active() ||
-      this->release_ack_.pending() || this->release_fault_ || !this->monitor_.fresh(now) ||
+  if (!this->preset_stability_.settled(now) || !this->stop_latched_ || !this->stop_acknowledged_ ||
+      this->reset_stop_pending_ || this->stop_ack_.pending() || this->timer_.busy() ||
+      this->pulse_.active() || this->release_ack_.pending() || this->release_fault_ ||
+      !this->monitor_.fresh(now) ||
       static_cast<uint32_t>(now - this->last_height_received_) > 750 ||
       this->stable_ms_(now) < 1500 || this->target_move_.busy() || this->target_move_.dirty() ||
       static_cast<uint32_t>(now - this->last_stop_) < 2000)
@@ -1042,8 +1051,8 @@ void DeskUART::keep_awake_loop_(uint32_t now) {
   if (!this->legacy_backend_ready_() || !this->target_detected_() ||
       this->journal_recheck_pending_ || this->pending_preset_ || !this->keep_awake_enabled_ ||
       !this->target_enabled_ || this->keep_awake_fault_ || this->preset_settings_.busy() ||
-      !this->preset_access_allowed_(now) || this->custom_beep_deferral_.active(now) ||
-      this->custom_alarm_deferral_.active(now) ||
+      !this->preset_stability_.settled(now) || !this->preset_access_allowed_(now) ||
+      this->custom_beep_deferral_.active(now) || this->custom_alarm_deferral_.active(now) ||
       static_cast<uint32_t>(now - this->last_keep_awake_) < 30000)
     return;
   const auto height =
@@ -1118,6 +1127,11 @@ bool DeskUART::move_to_height(float cm) {
       this->release_ack_.pending() || this->stop_ack_.pending() ||
       this->limit_phase_ != LimitPhase::Idle || this->target_move_.busy())
     return this->result_(false, this->control_reason_(now));
+  if (this->recent_preset_recall_ && static_cast<uint32_t>(now - this->last_preset_recall_) < 3000)
+    return this->result_(false,
+                         "Wait three seconds after a preset recall before selecting a target");
+  if (!this->preset_stability_.settled(now))
+    return this->result_(false, "Waiting for continuous, stable height before selecting a target");
   const auto tenths = static_cast<uint16_t>(std::lround(cm * 10.0f));
   if (!this->target_move_.begin(tenths, now))
     return this->result_(false, "Target transaction refused");
@@ -1715,7 +1729,12 @@ void DeskUART::target_loop_(uint32_t now) {
        this->recovery_check_active_ || this->restore_requested_) &&
       !this->recovery_access_allowed_(now))
     this->target_move_.abort_recovery(now);
-  this->target_move_.tick(now, this->monitor_.fresh(now), this->stable_ms_(now),
+  const bool settled = this->preset_stability_.settled(now);
+  if (!settled)
+    this->target_move_.height_interrupted(now);
+  const bool waiting_for_settle = this->target_move_.phase() == Phase::Settle;
+  this->target_move_.tick(now, this->monitor_.fresh(now),
+                          waiting_for_settle && !settled ? 0 : this->stable_ms_(now),
                           !this->pulse_.active() && !this->release_ack_.pending() &&
                               !this->stop_ack_.pending() && !this->release_fault_);
   if (this->target_move_.take_brake()) {
@@ -1724,11 +1743,18 @@ void DeskUART::target_loop_(uint32_t now) {
     this->stop();
   }
   if (this->target_move_.phase() == Phase::Backup) {
-    this->target_move_.commit(this->save_journal_(true), now);
+    const bool stored = this->save_journal_(true);
+    now = millis();
+    this->target_move_.commit(stored, now);
+    if (!this->preset_stability_.settled(now))
+      this->target_move_.height_interrupted(now);
   }
   if (this->target_move_.phase() == Phase::Recall) {
     desk_protocol::Frame press;
-    if (this->stop_latched_ || this->release_fault_ || !this->monitor_.fresh(now)) {
+    now = millis();
+    if (!this->preset_stability_.settled(now)) {
+      this->target_move_.height_interrupted(now);
+    } else if (this->stop_latched_ || this->release_fault_ || !this->monitor_.fresh(now)) {
       this->target_move_.cancel(now);
     } else if (this->pulse_.begin(desk_protocol::Button::Preset3, now, press)) {
       this->target_move_.recalled(now, this->last_q_);

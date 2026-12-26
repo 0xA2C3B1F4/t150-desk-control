@@ -23,6 +23,32 @@ inline bool target_parameter(const Frame& f, uint8_t selector, uint16_t& value) 
   return true;
 }
 
+// Keep motion admission separate from the stability used by the timer.
+// A brake or gap invalidates even a long run of identical earlier heights.
+class PresetStability {
+ public:
+  void reset() { seen_ = false; }
+  void observe(uint16_t q, uint32_t now) {
+    if (!seen_ || q != q_ || static_cast<uint32_t>(now - last_) > 750) {
+      first_ = now;
+      settled_ = false;
+    } else if (static_cast<uint32_t>(now - first_) >= 1500) {
+      settled_ = true;
+    }
+    q_ = q;
+    last_ = now;
+    seen_ = true;
+  }
+  bool settled(uint32_t now) const {
+    return seen_ && settled_ && static_cast<uint32_t>(now - last_) <= 750;
+  }
+
+ private:
+  uint32_t first_{0}, last_{0};
+  uint16_t q_{0};
+  bool seen_{false}, settled_{false};
+};
+
 // No transport, storage, platform or clock dependency. Caller supplies fresh,
 // deduplicated height samples and durably saves the journal before commit().
 // Exactly one transaction, no movement retries and no EEPROM-save command.
@@ -79,6 +105,17 @@ class TemporaryPreset {
     watching_move_ = motion_seen_ = false;
     read_(0x17, Phase::CurrentRaw, now);
     return true;
+  }
+  // Check each accepted sample, including changes that revert within one RX batch.
+  void height_interrupted(uint32_t now) {
+    const bool preparing =
+        phase_ == Phase::CurrentRaw || phase_ == Phase::CheckRaw || phase_ == Phase::ScaleA ||
+        phase_ == Phase::ScaleB || phase_ == Phase::Original || phase_ == Phase::Backup ||
+        phase_ == Phase::Write || phase_ == Phase::Verify || phase_ == Phase::Recall;
+    if (keep_awake_ && (preparing || phase_ == Phase::Moving))
+      abort_keep_awake(now, phase_ == Phase::Moving);
+    else if (preparing)
+      fail_("Height changed or became stale before preset recall", now);
   }
   bool keep_awake() const { return keep_awake_; }
   void abort_keep_awake(uint32_t now, bool brake) {

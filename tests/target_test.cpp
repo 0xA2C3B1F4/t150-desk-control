@@ -157,7 +157,54 @@ static void check_release_window() {
     CHECK(!t.take_brake());
   }
 }
+static void check_preset_stability() {
+  PresetStability samples;
+  const uint32_t start = 0xFFFFFF00U;
+  for (uint32_t t : {0U, 750U, 1500U})
+    samples.observe(75, start + t);
+  CHECK(samples.settled(start + 1500));
+  samples.reset();
+  CHECK(!samples.settled(start + 1500));
+  samples.observe(75, start + 3500);
+  CHECK(!samples.settled(start + 3500));
+  samples.observe(75, start + 4251);
+  samples.observe(75, start + 5000);
+  samples.observe(75, start + 5750);
+  CHECK(!samples.settled(start + 5750));
+  samples.observe(75, start + 5751);
+  CHECK(samples.settled(start + 6501));
+  CHECK(!samples.settled(start + 6502));
+  samples.observe(76, start + 6502);
+  samples.observe(75, start + 6502);
+  CHECK(!samples.settled(start + 6502));
+}
+
+static void check_interrupted_preparation() {
+  Frame frame;
+  TemporaryPreset before;
+  backup(before);
+  before.height_interrupted(5);
+  before.commit(true, 6);
+  CHECK(before.failed() && !before.busy() && !before.dirty());
+  CHECK(!before.take_frame(frame) && !before.take_brake());
+
+  TemporaryPreset after;
+  backup(after);
+  after.commit(true, 5);
+  take(after, 0x19, 31);
+  after.accept(ack(), 6);
+  take(after, 0x15, 31);
+  after.accept(value(31, 122), 7);
+  CHECK(after.phase() == Phase::Recall);
+  after.height_interrupted(8);
+  CHECK(after.phase() == Phase::Settle && after.dirty() && !after.take_brake());
+  after.tick(2008, true, 1500, true);
+  take(after, 0x15, 31);
+}
+
 int main() {
+  check_preset_stability();
+  check_interrupted_preparation();
   check_release_window();
   // Explicit recovery can restore an older temporary value or another stable
   // value only after two distinct replies. Ordinary restoration still refuses
