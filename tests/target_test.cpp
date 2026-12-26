@@ -202,7 +202,44 @@ static void check_release_window() {
     CHECK(!t.take_brake());
   }
 }
+static void check_queued_replies() {
+  TemporaryPreset t;
+  CHECK(t.begin(800, 0));
+  t.accept(value(11, 24), 1);
+  take(t, 0x15, 11);
+  t.accept(value(11, 24), 2);
+  t.accept(value(12, 39), 2);
+  take(t, 0x15, 12);
+  t.accept(value(12, 39), 3);
+  t.accept(value(31, 123), 3);
+  take(t, 0x15, 31);
+  t.accept(value(31, 456), 4);
+  t.commit(true, 5);
+  t.accept(ack(), 5);
+  take(t, 0x19, 31);
+  t.accept(ack(), 6);
+  t.accept(value(31, 122), 6);
+  CHECK(t.phase() == Phase::Verify);
+  take(t, 0x15, 31);
+  t.accept(value(31, 456), 7);
+  CHECK(t.failed() && t.dirty() && !t.take_brake());
+
+  // A stale ACK and original value must not skip the restoration write.
+  t.tick(2010, true, 2000, true);
+  take(t, 0x15, 31);
+  t.accept(value(31, 122), 2011);
+  t.accept(ack(), 2011);
+  t.accept(value(31, 456), 2011);
+  CHECK(be16(take(t, 0x19, 31).bytes + 2) == 456);
+  t.accept(ack(), 2012);
+  t.accept(value(31, 456), 2012);
+  CHECK(t.phase() == Phase::RestoreVerify && t.dirty());
+  take(t, 0x15, 31);
+  t.accept(value(31, 122), 2013);
+  CHECK(t.phase() == Phase::Fault && t.dirty());
+}
 int main() {
+  check_queued_replies();
   check_release_window();
   // Explicit recovery can restore an older temporary value or another stable
   // value only after two distinct replies. Ordinary restoration still refuses
@@ -215,13 +252,16 @@ int main() {
     auto first = value(0x1F, 555);
     first.bytes[5] = 1;
     t.accept(first, 1);
-    take(t, 0x15, 0x1F);
+    auto buffered = first;
+    buffered.bytes[5] = 2;
+    t.accept(buffered, 1);
     CHECK(t.phase() == Phase::RestoreConfirm);
+    take(t, 0x15, 0x1F);
     t.accept(first, 2);
     Frame f;
     CHECK(!t.take_frame(f));
     auto second = first;
-    second.bytes[5] = 2;
+    second.bytes[5] = 3;
     t.accept(second, 3);
     f = take(t, 0x19, 0x1F);
     CHECK(be16(f.bytes + 2) == 456);
@@ -779,11 +819,15 @@ int main() {
     CHECK(t.accept_current(0));
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 555), 1);
+    auto buffered = value(0x1F, 555);
+    buffered.bytes[5] = 1;
+    t.accept(buffered, 1);
+    CHECK(t.phase() == Phase::AcceptVerify && t.dirty());
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 555), 2);
     CHECK(t.phase() == Phase::AcceptVerify);  // Duplicate sequence.
     auto fresh = value(0x1F, 555);
-    fresh.bytes[5] = 1;
+    fresh.bytes[5] = 2;
     t.accept(fresh, 3);
     CHECK(t.phase() == Phase::ClearJournal && !t.take_frame(f));
     t.journal_cleared(false);
