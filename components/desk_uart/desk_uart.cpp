@@ -386,6 +386,9 @@ void DeskUART::loop() {
       this->height_seen_ = true;
       this->last_q_ = q;
       this->target_move_.observe_height(q);
+      if (!this->pulse_.active() && !this->release_ack_.pending() && !this->release_fault_) {
+        this->target_move_.observe_released_height(now);
+      }
       if (this->direct_mode_)
         this->direct_.observe_q(q);
       const auto value = this->height_profile_.display(q);

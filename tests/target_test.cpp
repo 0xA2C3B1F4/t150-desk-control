@@ -48,16 +48,16 @@ static void backup(TemporaryPreset& t, uint32_t now = 0) {
   Frame f;
   CHECK(!t.take_frame(f));  // No write until durable journal succeeds.
 }
-static void recalled(TemporaryPreset& t, uint16_t baseline = 0xFFFF) {
-  backup(t);
-  t.commit(true, 5);
+static void recalled(TemporaryPreset& t, uint16_t baseline = 0xFFFF, uint32_t start = 0) {
+  backup(t, start);
+  t.commit(true, start + 5);
   auto f = take(t, 0x19, 0x1F);
   CHECK(be16(f.bytes + 2) == 122);
-  t.accept(ack(), 6);
+  t.accept(ack(), start + 6);
   take(t, 0x15, 0x1F);
-  t.accept(value(0x1F, 122), 7);
+  t.accept(value(0x1F, 122), start + 7);
   CHECK(t.phase() == Phase::Recall);
-  t.recalled(8, baseline);
+  t.recalled(start + 8, baseline);
   CHECK(t.phase() == Phase::Moving);
 }
 static void early_restored(TemporaryPreset& t) {
@@ -73,6 +73,89 @@ static void early_restored(TemporaryPreset& t) {
   t.accept(value(0x1F, 456), 103);
   t.journal_cleared(true);
   CHECK(t.phase() == Phase::Monitoring && t.busy() && !t.dirty());
+}
+static void released_samples(TemporaryPreset& t, uint32_t end) {
+  t.observe_released_height(end - 1500);
+  t.observe_released_height(end - 750);
+  t.observe_released_height(end);
+}
+static void check_release_window() {
+  Frame f;
+  for (bool single_sample : {false, true}) {
+    TemporaryPreset t;
+    recalled(t);
+    if (single_sample)
+      t.observe_released_height(208);
+    // Previous stability and parameter replies cannot replace height frames.
+    t.tick(3008, true, 2500, true);
+    CHECK(t.phase() == Phase::Moving && !t.take_frame(f));
+    t.tick(single_sample ? 3208 : 3128, false, 0, true);
+    CHECK(t.take_brake() && t.dirty() && !t.take_frame(f));
+    t.tick(3300, false, 0, true);
+    CHECK(!t.take_brake());
+  }
+  {
+    TemporaryPreset t;
+    recalled(t);
+    released_samples(t, 2257);
+    t.tick(3008, true, 2500, true);
+    CHECK(!t.take_frame(f));
+    t.observe_released_height(3008);
+    t.observe_released_height(3758);
+    t.observe_released_height(4507);
+    t.tick(4507, true, 4000, true);
+    CHECK(!t.take_frame(f));
+    t.observe_released_height(4508);
+    t.tick(4508, true, 4000, true);
+    take(t, 0x15, 0x1F);
+  }
+  {
+    TemporaryPreset t;
+    early_restored(t);
+    released_samples(t, 1800);
+    t.tick(3008, true, 1600, true);
+    CHECK(t.phase() == Phase::Monitoring);
+    t.tick(4800, false, 0, true);
+    CHECK(t.take_brake() && !t.busy() && !t.take_brake());
+  }
+  {
+    TemporaryPreset t;
+    recalled(t);
+    released_samples(t, 3008);
+    t.tick(3008, true, 2000, true);
+    take(t, 0x15, 0x1F);
+    t.observe_released_height(3050);
+    t.accept(value(0x1F, 456), 3051);
+    t.tick(3051, true, 0, true);
+    t.journal_cleared(true);
+    CHECK(t.phase() == Phase::Monitoring && !t.dirty());
+    t.tick(6050, false, 0, true);
+    CHECK(t.take_brake() && !t.busy() && !t.take_brake());
+  }
+  {
+    TemporaryPreset t;
+    const uint32_t start = 0xFFFFF800u;
+    recalled(t, 0xFFFF, start);
+    released_samples(t, start + 2258);
+    t.tick(start + 3008, true, 1500, true);
+    take(t, 0x15, 0x1F);
+    // Loss and a parameter timeout in the same tick must still request a brake.
+    t.tick(start + 5258, false, 0, true);
+    CHECK(t.take_brake() && !t.take_brake() && t.dirty());
+  }
+  {
+    TemporaryPreset t;
+    recalled(t);
+    released_samples(t, 3008);
+    t.tick(3008, true, 2000, true);
+    take(t, 0x15, 0x1F);
+    // Q changes during restoration. The read can time out before height expires.
+    t.observe_released_height(3050);
+    t.tick(3708, true, 0, true);
+    CHECK(t.phase() == Phase::Fault && t.dirty() && t.take_brake());
+    t.tick(6050, false, 0, true);
+    CHECK(!t.take_brake());
+  }
 }
 static void check_queued_replies() {
   TemporaryPreset t;
@@ -112,6 +195,7 @@ static void check_queued_replies() {
 }
 int main() {
   check_queued_replies();
+  check_release_window();
   // Explicit recovery can restore an older temporary value or another stable
   // value only after two distinct replies. Ordinary restoration still refuses
   // a third value; caller acceptance is required for this separate operation.
@@ -273,6 +357,7 @@ int main() {
     t.accept(value(0x17, 123), 6);
     t.recalled(7);
     CHECK(t.yield_keep_awake(8) && t.phase() == Phase::Moving);
+    released_samples(t, 3007);
     t.tick(3007, true, 3000, true);
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 555), 3008);
@@ -306,6 +391,7 @@ int main() {
     t.journal_cleared(true);
     CHECK(t.phase() == Phase::Monitoring && t.busy() && !t.dirty());
     CHECK(!t.begin(900, 200) && !t.begin_keep_awake(200));
+    released_samples(t, 3007);
     t.tick(3007, true, 2000, true);
     CHECK(t.busy());  // Retain recall-based timing.
     t.tick(3008, true, 1499, true);
@@ -381,9 +467,11 @@ int main() {
     TemporaryPreset t;
     recalled(t, 75);
     t.observe_height(75);
+    released_samples(t, 3008);
     t.tick(3008, true, 2000, true);
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 456), 3009);
+    t.tick(3009, true, 2000, true);
     t.journal_cleared(true);
     CHECK(!t.busy());  // No movement: retain the settled fallback.
   }
@@ -408,7 +496,7 @@ int main() {
   }
   Frame f;
   CHECK(read_target_parameter(0x17, f) && f.bytes[0] == 0x15);  // Read only, never 19/17.
-  {
+  for (bool change_during_restore : {false, true}) {
     TemporaryPreset t;
     CHECK(t.begin_keep_awake(0));
     take(t, 0x15, 0x17);
@@ -426,8 +514,9 @@ int main() {
     t.accept(value(0x17, 123), 6);
     CHECK(t.phase() == Phase::Recall);
     t.recalled(7);
-    t.tick(3007, true, 2000, false);
+    t.tick(100, true, 2000, false);
     CHECK(t.phase() == Phase::Moving);
+    released_samples(t, 3008);
     t.tick(3008, true, 2000, true);
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 123), 3009);
@@ -435,9 +524,22 @@ int main() {
     CHECK(be16(f.bytes + 2) == 456);
     t.accept(ack(), 3010);
     take(t, 0x15, 0x1F);
+    if (change_during_restore)
+      t.observe_released_height(3010);
     t.accept(value(0x1F, 456), 3011);
+    t.tick(3011, true, change_during_restore ? 1 : 2000, true);
     t.journal_cleared(true);
-    CHECK(!t.busy() && !t.failed());
+    if (change_during_restore) {
+      CHECK(t.phase() == Phase::Monitoring && !t.dirty());
+      CHECK(t.yield_keep_awake(3012));
+      CHECK(t.phase() == Phase::Monitoring);
+      t.observe_released_height(3760);
+      t.observe_released_height(4510);
+      t.tick(4510, true, 1500, true);
+    }
+    CHECK(!t.busy() && !t.failed() && !t.take_brake());
+    t.tick(60007, true, 0, true);
+    CHECK(!t.failed() && !t.take_brake());
   }
   {
     TemporaryPreset t;
@@ -540,8 +642,9 @@ int main() {
     TemporaryPreset t;
     recalled(t);
     CHECK(!t.begin(900, 100));
-    t.tick(3200, true, 100, false);
+    t.tick(200, true, 100, false);
     CHECK(t.phase() == Phase::Moving);
+    released_samples(t, 4000);
     t.tick(4000, true, 1600, true);
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 122), 4001);
@@ -551,6 +654,7 @@ int main() {
     take(t, 0x15, 0x1F);
     t.accept(value(0x1F, 456), 4003);
     CHECK(t.phase() == Phase::ClearJournal && t.dirty());
+    t.tick(4003, true, 1600, true);
     t.journal_cleared(true);
     CHECK(!t.busy() && !t.dirty() && !t.failed());
   }

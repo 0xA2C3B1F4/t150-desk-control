@@ -5,6 +5,7 @@ import json
 import os
 import select
 import subprocess
+import tempfile
 import time
 
 from desk_test_support import (
@@ -16,6 +17,78 @@ from desk_test_support import (
     parse_args,
     test_env,
 )
+
+
+def check_height_gap(work, env, *, parameter_replies):
+    """Stop height frames before release and check for exactly one brake."""
+    name = "height-gap" if parameter_replies else "disconnect"
+    master, slave = open_pty()
+    values = {11: 24, 12: 39, 31: 456}
+    outgoing = bytearray()
+    sent = []
+    sequence = 0
+    released = False
+    height = bytearray(30)
+    height[0] = 5
+    height[20] = 6
+
+    def reply(body):
+        nonlocal sequence
+        os.write(master, encode(bytes(body) + sequence.to_bytes(2, "big")))
+        sequence += 1
+
+    try:
+        with (
+            tempfile.TemporaryDirectory(dir=work) as prefs,
+            (work / f"{name}.log").open("w") as log,
+        ):
+            proc = subprocess.Popen(
+                [str(work / "build/.pioenvs/desk-target-test/program")],
+                cwd=work,
+                env=dict(
+                    env, DESK_TEST_PREFS_HOME=prefs, DESK_TEST_SERIAL=os.ttyname(slave)
+                ),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                start = time.monotonic()
+                next_height = 0.1
+                while (elapsed := time.monotonic() - start) < 7:
+                    assert proc.poll() is None, name
+                    if not released and elapsed >= next_height:
+                        reply(height)
+                        next_height = elapsed + 0.1
+                    if not select.select([master], [], [], 0.01)[0]:
+                        continue
+                    outgoing.extend(os.read(master, 4096))
+                    for frame in list(frames(outgoing))[len(sent) :]:
+                        sent.append(frame)
+                        if released and not parameter_replies:
+                            continue
+                        kind, selector = frame[:2]
+                        if kind == 0x15:
+                            value = values[selector]
+                            reply([0x16, selector, value >> 8, value & 255])
+                        elif kind == 0x19:
+                            values[selector] = int.from_bytes(frame[2:4], "big")
+                            reply([0x1A, selector, 0])
+                        elif kind == 0x17:
+                            if selector == 8 and frame[2] == 0:
+                                # The final unchanged sample precedes the ACK in the same RX batch.
+                                reply(height)
+                                released = True
+                            reply([0x18, selector, frame[2], 0])
+                        else:
+                            assert kind == 0x13, frame.hex()
+            finally:
+                proc.kill()
+                proc.wait(timeout=5)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert released and values[31] == 122, (name, sent)
+    assert sent.count(bytes([0x17, 1, 0, 0])) == 1, (name, sent)
 
 
 def main():
@@ -97,7 +170,10 @@ desk_uart:
 """)
     try:
         with (work / "build.log").open("w") as log:
-            build_host(cfg, work, env, log, uart_port=os.ttyname(slave))
+            build_host(cfg, work, env, log, uart_expr='getenv("DESK_TEST_SERIAL")')
+        env["DESK_TEST_SERIAL"] = os.ttyname(slave)
+        check_height_gap(work, env, parameter_replies=False)
+        check_height_gap(work, env, parameter_replies=True)
         outgoing, events = bytearray(), []
         values = {11: 24, 12: 39, 31: 456}
         processed = sequence = recalls = 0
@@ -231,6 +307,7 @@ desk_uart:
             "transport": "ESPHome host + synthetic PTY, no hardware",
             "events": events,
             "checks": [
+                "one brake on loss of height alone or the complete UART link",
                 "target number invokes read-scale/read-original/write/verify/recall/restore",
                 "up and down buttons use 1 cm relative targets",
                 "rejected step publishes its reason",
