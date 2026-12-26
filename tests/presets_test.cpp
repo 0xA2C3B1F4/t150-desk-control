@@ -42,6 +42,24 @@ static void scale(PresetSettings& s, uint32_t start = 0) {
   s.accept(value(12, 39), start + 2);
 }
 int main() {
+  {
+    PresetSettings settings;
+    PresetSettings::Result result{};
+    CHECK(settings.begin_write(3, 800, 0));
+    take(settings, 0x15, 11);
+    settings.accept(value(11, 24), 1);
+    settings.accept(value(12, 39), 1);
+    take(settings, 0x15, 12);
+    settings.accept(value(12, 39), 2);
+    settings.accept(ack(3), 2);
+    take(settings, 0x19, 31);
+    settings.accept(ack(3), 3);
+    settings.accept(value(31, 122), 3);
+    CHECK(!settings.take_result(result));
+    take(settings, 0x15, 31);
+    settings.accept(value(31, 456), 4);
+    CHECK(settings.take_result(result) && !result.success && result.raw == 456);
+  }
   Frame f;
   uint16_t cm = 0;
   PresetSettings::Result r{};

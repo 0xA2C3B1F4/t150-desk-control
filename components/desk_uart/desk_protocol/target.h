@@ -286,6 +286,10 @@ class TemporaryPreset {
     brake_ = brake_ || moving;
   }
   void accept(const Frame& f, uint32_t now) {
+    // A reply already buffered with the previous response cannot verify
+    // the next request while it is still waiting for the transport.
+    if (queued_)
+      return;
     if (waiting_() && elapsed_(now) >= 700)
       return;
     uint16_t v;

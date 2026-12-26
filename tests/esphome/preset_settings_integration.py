@@ -133,10 +133,13 @@ desk_uart:
         events = []
         values = {11: 24, 12: 39, 14: 4800, 29: 90, 30: 0, 31: 456}
 
-        def reply(body):
+        def reply(*bodies):
             nonlocal sequence
-            os.write(master, encode(bytes(body) + sequence.to_bytes(2, "big")))
-            sequence += 1
+            batch = bytearray()
+            for body in bodies:
+                batch.extend(encode(bytes(body) + sequence.to_bytes(2, "big")))
+                sequence += 1
+            os.write(master, batch)
 
         with (w / "runtime.log").open("w") as log:
             proc = subprocess.Popen(
@@ -170,7 +173,10 @@ desk_uart:
                             v = int.from_bytes(f[2:4], "big")
                             # Third edit readback differs from requested; fourth lacks ACK.
                             values[f[1]] = 90 if f[1] == 31 and v == 155 else v
-                            if not (
+                            if f[1] == 31 and v == 155:
+                                # The buffered value matches the edit. The actual read returns 90.
+                                reply([0x1A, 31, 0], [0x16, 31, 0, 155])
+                            elif not (
                                 (f[1] == 29 and v == 171) or (f[1] == 30 and v == 187)
                             ):
                                 reply([0x1A, f[1], 0])
