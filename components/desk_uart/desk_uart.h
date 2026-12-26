@@ -396,7 +396,7 @@ class DeskUART : public Component, public uart::UARTDevice {
   void limit_frame_(const desk_protocol::Frame& frame, uint32_t now);
   void limit_loop_(uint32_t now);
   void query_limit_(uint8_t index, uint32_t now, bool verify = false);
-  enum class LimitPhase { Idle, Read, WriteAck, Verify };
+  enum class LimitPhase { Idle, Read, WriteAck, VerifyQueued, Verify };
   LimitPhase limit_phase_{LimitPhase::Idle};
   number::Number* limit_numbers_[2]{nullptr, nullptr};
   uint16_t original_limits_[2]{0, 0}, expected_limit_{0};
