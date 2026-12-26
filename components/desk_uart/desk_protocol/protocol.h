@@ -315,13 +315,18 @@ class HeightMonitor {
     seen_ = true;
     return true;
   }
-  bool fresh(uint32_t now) const { return seen_ && static_cast<uint32_t>(now - last_) < 3000; }
+  bool fresh(uint32_t now) const {
+    // Once expired, a sample must stay stale across a full millis() cycle.
+    if (static_cast<uint32_t>(now - last_) >= 3000)
+      seen_ = false;
+    return seen_;
+  }
   const Height& height() const { return height_; }
 
  private:
   Height height_{};
   uint32_t last_{0};
-  bool seen_{false};
+  mutable bool seen_{false};
 };
 
 // Single outstanding ACK. It proves handler reception, never movement or stop.

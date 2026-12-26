@@ -283,7 +283,8 @@ class StatusDisplayAccess : public esphome::desk_uart::DeskUART {
     ESP_LOGI("status_test", "maintenance capability checks passed");
   }
   static void run() {
-    constexpr uint32_t now = 10000;
+    // Some publication paths consult millis() again after synchronous callbacks.
+    const uint32_t now = esphome::millis();
     {
       StatusDisplayAccess d;
       d.idle(now);
@@ -353,10 +354,12 @@ class StatusDisplayAccess : public esphome::desk_uart::DeskUART {
       d.stop_acknowledged_ = true;
       d.expect(now, "Stop: waiting for settled height and preset cleanup");
       d.stop_latched_ = false;
-      d.expect(now + 3000,
-               "No recent height reading; wake the panel or check the controller connection");
       d.last_height_change_ = now;
       d.expect(now, "Waiting for height to settle");
+      d.expect(now + 3000,
+               "No recent height reading; wake the panel or check the controller connection");
+      // Rolling the clock back cannot revive an expired sample.
+      d.expect(now, "No recent height reading; wake the panel or check the controller connection");
     }
     {
       StatusDisplayAccess d;
